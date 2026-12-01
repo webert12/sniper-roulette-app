@@ -1,7 +1,7 @@
 import asyncio
 from typing import List, Dict, Set
-from collections import Counter
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Body
+from collections import Counter, OrderedDict
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Body, Header, HTTPException
 from fastapi.responses import HTMLResponse
 from math import sqrt, log
 from datetime import datetime, timezone
@@ -70,10 +70,18 @@ class ConnectionManager:
             self.active_connections.remove(websocket)
 
     async def broadcast(self, message: dict):
-        for connection in self.active_connections:
-            await connection.send_json(message)
+        async def enviar(connection):
+            try:
+                await asyncio.wait_for(connection.send_json(message), timeout=2)
+            except Exception:
+                self.disconnect(connection)
+        await asyncio.gather(*(enviar(c) for c in list(self.active_connections)))
 
 manager = ConnectionManager()
+# Idempotencia limitada ao processo atual. Nao equivale a um ID oficial de rodada.
+recebidos = OrderedDict()
+lotes_recebidos = OrderedDict()
+MAX_IDS = 4096
 
 # ==========================================
 # 3. MOTOR DE BACKTEST AUTOMÁTICO (100 RODADAS)
@@ -82,6 +90,8 @@ def avaliar_estratégia(nome_estratégia: str, matriz: Dict[int, List[int]], his
     wins = 0
     losses = 0
     total = 0
+    custo = 0
+    esperado = 0.0
     
     # Avalia do número mais antigo para o mais recente no histórico (até 100 rodadas)
     sub_hist = list(reversed(historico[:100]))
@@ -96,6 +106,8 @@ def avaliar_estratégia(nome_estratégia: str, matriz: Dict[int, List[int]], his
                 cobertura.update(obter_vizinhos_racetrack(a, raio=3))
             
             total += 1
+            custo += len(cobertura)
+            esperado += len(cobertura)/37
             if num_proximo in cobertura:
                 wins += 1
             else:
@@ -107,7 +119,10 @@ def avaliar_estratégia(nome_estratégia: str, matriz: Dict[int, List[int]], his
         "wins": wins,
         "losses": losses,
         "total": total,
-        "assertividade": taxa_win
+        "assertividade": taxa_win,
+        "chance_teorica": round(100*esperado/total, 1) if total else None,
+        "saldo_unidades": 36*wins-custo,
+        "roi_percentual": round(100*(36*wins-custo)/custo, 2) if custo else None
     }
 
 def estatisticas(hist):
@@ -225,8 +240,9 @@ def painel():
             "sugestoes":(ultimo_alerta or {}).get("sugestoes", []),
             "alvos_principais":(ultimo_alerta or {}).get("alvos_principais", []),
             "modo":"OPORTUNIDADE ESTATISTICA" if ultimo_alerta else "ANALISANDO",
-            "placar":{"greens":sum(r["wins"] for r in ranking),"reds":sum(r["losses"] for r in ranking)},
-            "estatisticas":estatisticas(h),"auditoria_v28": {"versao_motor":"V28","amostra":len(h)}}
+            "placar":{"greens":0,"reds":0},
+            "backtest_agregado":{"greens":sum(r["wins"] for r in ranking),"reds":sum(r["losses"] for r in ranking)},
+            "estatisticas":estatisticas(h),"auditoria_v28": {"versao_motor":"V29","amostra":len(h)}}
 
 def processar_numero(numero: int, emitir_alerta: bool = True) -> dict:
     global ultimo_alerta, rodadas_desde_alerta
@@ -234,12 +250,8 @@ def processar_numero(numero: int, emitir_alerta: bool = True) -> dict:
     del historico_rodadas[100:]
     rodadas_desde_alerta += 1
     ultimo_alerta = None
-    # Sem sinal no carregamento de historico; somente novas rodadas.
-    if emitir_alerta and rodadas_desde_alerta >= 3:
-        candidato = avaliar_oportunidade(historico_rodadas)
-        if candidato:
-            ultimo_alerta = candidato
-            rodadas_desde_alerta = 0
+    # Nenhuma recomendacao de aposta a partir de uma amostra de 100 giros.
+    # A auditoria V28 permanece disponivel para comparacao retrospectiva.
     return painel()
 
 
@@ -293,7 +305,11 @@ async def auditoria_v28():
 
 @app.get('/saude-v28')
 async def saude_v28():
-    return {'motor':'V28','historico':len(historico_rodadas),'horario_utc':datetime.now(timezone.utc).isoformat()}
+    return {'motor':'V29','historico':len(historico_rodadas),'horario_utc':datetime.now(timezone.utc).isoformat()}
+
+@app.get("/saude-v29")
+async def saude_v29():
+    return {"motor":"V29","historico":len(historico_rodadas),"modo":"auditoria_sem_previsao"}
 
 @app.post("/simular")
 async def simular(payload: dict = Body(...)):
@@ -336,15 +352,25 @@ async def websocket_endpoint(websocket: WebSocket):
         manager.disconnect(websocket)
 
 @app.post("/injetar-numero/{numero}")
-async def injetar_numero(numero: int):
-    if 0 <= numero <= 36:
-        dados_analise = processar_numero(numero)
-        await manager.broadcast(dados_analise)
-        return {"status": "sucesso", "dados": dados_analise}
-    return {"status": "erro", "mensagem": "Número inválido"}
+async def injetar_numero(numero: int, x_event_id: str | None = Header(default=None)):
+    if not 0 <= numero <= 36:
+        raise HTTPException(400, "Numero invalido")
+    if x_event_id and len(x_event_id) > 128:
+        raise HTTPException(400, "Identificador invalido")
+    if x_event_id and x_event_id in recebidos:
+        if recebidos[x_event_id] != numero:
+            raise HTTPException(409, "Identificador ja utilizado")
+        return {"status": "sucesso", "duplicado": True, "dados": painel()}
+    dados_analise = processar_numero(numero)
+    if x_event_id:
+        recebidos[x_event_id] = numero
+        if len(recebidos) > MAX_IDS:
+            recebidos.popitem(last=False)
+    await manager.broadcast(dados_analise)
+    return {"status": "sucesso", "dados": dados_analise}
 
 @app.post("/injetar-lote")
-async def injetar_lote(payload: dict = Body(...)):
+async def injetar_lote(payload: dict = Body(...), x_event_id: str | None = Header(default=None)):
     """
     Injeta múltiplos números de uma só vez (ex: "15, 32, 0, 12, 5" ou "15 32 0 12")
     """
@@ -354,6 +380,15 @@ async def injetar_lote(payload: dict = Body(...)):
         numeros = [int(n) for n in cleaned_text.split() if n.strip().isdigit()]
         validos = [n for n in numeros if 0 <= n <= 36]
         
+        if not validos:
+            raise HTTPException(400, "Nenhum numero valido")
+        if x_event_id and len(x_event_id)>128:
+            raise HTTPException(400, "Identificador invalido")
+        fingerprint = tuple(validos[-100:])
+        if x_event_id and x_event_id in lotes_recebidos:
+            if lotes_recebidos[x_event_id] != fingerprint:
+                raise HTTPException(409, "Identificador ja utilizado")
+            return {"status":"sucesso", "duplicado":True, "dados":painel()}
         # Limpa histórico antigo e reinicia placar para a nova análise dos 100 números
         global historico_rodadas, placar_geral, ultimos_alvos_cobertura, ultimo_alerta, rodadas_desde_alerta
         historico_rodadas = []
@@ -363,14 +398,19 @@ async def injetar_lote(payload: dict = Body(...)):
         rodadas_desde_alerta = 999
         
         # Processa do mais antigo para o mais recente
-        dados_finais = None
-        for num in validos:
-            dados_finais = processar_numero(num, emitir_alerta=False)
+        historico_rodadas = list(reversed(validos[-100:]))
+        if x_event_id:
+            lotes_recebidos[x_event_id] = fingerprint
+            if len(lotes_recebidos)>MAX_IDS:
+                lotes_recebidos.popitem(last=False)
+        dados_finais = painel() if historico_rodadas else None
             
         if dados_finais:
             await manager.broadcast(dados_finais)
             return {"status": "sucesso", "total_processado": len(validos), "dados": dados_finais}
             
         return {"status": "erro", "mensagem": "Nenhum número válido encontrado na sequência."}
-    except Exception as e:
-        return {"status": "erro", "mensagem": str(e)}
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "Historico invalido")
