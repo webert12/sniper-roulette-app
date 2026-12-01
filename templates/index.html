@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ROULETRIX PRO V29</title>
+    <title>ROULETRIX PRO V30</title>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body { background-color: #0d0f12; color: #e1e1e6; font-family: sans-serif; display: flex; justify-content: center; padding: 15px; }
@@ -52,8 +52,10 @@
         .race-cell { padding: 8px 0; text-align: center; font-size: 11px; font-weight: bold; border-radius: 4px; opacity: 0.25; transition: all 0.3s; }
         .race-cell.active-target { opacity: 1 !important; transform: scale(1.1); border: 2px solid #ffd700; box-shadow: 0 0 8px #ffd700; z-index: 2; }
         .race-cell.main-target { opacity: 1 !important; transform: scale(1.2); border: 2px solid #00ff88; box-shadow: 0 0 10px #00ff88; z-index: 3; }
-    [hidden], #alert-box { display:none !important; }
+    [hidden] { display:none !important; }
  body {padding:6px;} .container {gap:6px;max-width:none;} .header-card {padding:8px;} .history {display:grid;grid-template-columns:repeat(auto-fit,minmax(30px,1fr));gap:4px;} .hist-item {min-width:0;height:30px;} summary {cursor:pointer;font-size:12px;}
+
+body {background:#0b1019;color:#e7edf7;font-family:system-ui,sans-serif} .header-card {background:#131c2a;border-color:#29374b;border-radius:10px;padding:10px} .title {letter-spacing:.08em;font-size:16px} .section-title {color:#a4b5cc} .strat-card {background:#101824;border-color:#29374b} .strat-stats {color:#b0bed0;line-height:1.5} #alert-box {background:#172435;border:1px solid #7295bf;box-shadow:none} #msg-sniper {line-height:1.5} .score-board {background:#0b1019} .ball {width:54px;height:54px;font-size:24px} .hist-item {border:1px solid #ffffff22} pre {font-size:11px;text-align:left} 
 </style>
 </head>
 <body>
@@ -61,13 +63,13 @@
 <div class="container">
     <!-- CABEÇALHO E PLACAR -->
     <div class="header-card">
-        <div class="title">🎯 ROULETRIX PRO V29</div>
+        <div class="title">🎯 ROULETRIX PRO V30</div>
         <div id="status">DESCONECTADO</div>
         
         <div class="score-board">
-            <span class="score-item green-text">ALERTAS WIN: <span id="greens-cnt">0</span></span>
-            <span class="score-item red-text">ALERTAS RED: <span id="reds-cnt">0</span></span>
-        </div><p style="font-size:11px;margin-top:5px">Backtest das últimas 100 rodadas • soma por estratégia, não apostas reais. Não prevê o próximo giro.</p>
+            <span class="score-item green-text">TESTES WIN: <span id="greens-cnt">0</span></span>
+            <span class="score-item red-text">TESTES RED: <span id="reds-cnt">0</span></span>
+        </div><p style="font-size:11px;margin-top:5px">Placar de alertas virtuais resolvidos ao vivo. Backtest separado abaixo. Não prevê o próximo giro.</p>
     </div>
 
     <!-- CAIXA DE ENTRADA MANUAL DOS 100 NÚMEROS -->
@@ -82,18 +84,18 @@
 
     <!-- ÚLTIMO NÚMERO SAÍDO -->
     <div class="header-card">
-        <div id="ball" class="ball" style="display:none">0</div>
+        <div class="section-title">Último resultado confirmado</div><div id="ball" class="ball" style="display:none">0</div>
     </div>
 
     <!-- BOX DE ALERTA DO SINAL -->
-    <div id="alert-box" class="pulse">
-        <h3 style="color: #ffd700; font-size: 13px;" id="strat-active-title">🔎 OPORTUNIDADE ESTATÍSTICA</h3>
+    <div id="alert-box" class="header-card">
+        <h3 style="color: #ffd700; font-size: 13px;" id="strat-active-title">🔎 SIMULAÇÃO EXPERIMENTAL</h3>
         <p id="msg-sniper" style="font-size: 14px; font-weight: bold; margin-top: 5px; color: #fff;"></p>
     </div>
 
     <!-- RANKING DAS ESTRATÉGIAS COM BACKTEST -->
-    <div class="header-card"><div class="section-title">Estratégias • auditoria retrospectiva</div><div id="ranking-container"></div></div><div class="header-card" hidden><pre id="stats" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><p>Frequências históricas não preveem a próxima rodada.</p><div class="section-title">Simulação retrospectiva de cobertura fixa</div><input id="sim-alvos" placeholder="Ex.: 3,33" style="width:100%"><button onclick="simular()">Comparar coberturas</button><pre id="sim-out" style="white-space:pre-wrap"></pre>
-    </div>
+    <div class="header-card"><div class="section-title">Estratégias • auditoria retrospectiva</div><div id="ranking-container"></div></div><details class="header-card"><summary>Estatísticas e simulação</summary><pre id="stats" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><p>Frequências históricas não preveem a próxima rodada.</p><div class="section-title">Simulação retrospectiva de cobertura fixa</div><input id="sim-alvos" placeholder="Ex.: 3,33" style="width:100%"><button onclick="simular()">Comparar coberturas</button><pre id="sim-out" style="white-space:pre-wrap"></pre>
+    </details>
 
     <!-- HISTÓRICO DAS ÚLTIMAS RODADAS -->
     <div class="header-card">
@@ -130,7 +132,7 @@
     socket.onopen = () => {
         retryDelay = 1000;
         const st = document.getElementById('status');
-        st.innerText = "PAINEL CONECTADO • SEM PREVISÃO";
+        st.innerText = "PAINEL CONECTADO • SIMULAÇÃO";
         st.classList.add('online');
     };
 
@@ -191,7 +193,7 @@
             const alertBox = document.getElementById('alert-box');
             if (data.alerta) {
                 alertBox.style.display = "block";
-                document.getElementById('strat-active-title').innerText = `🔎 OPORTUNIDADE ESTATÍSTICA: ${data.melhor_estratégia}`;
+                document.getElementById('strat-active-title').innerText = `🔎 SIMULAÇÃO EXPERIMENTAL: ${data.melhor_estratégia}`;
                 document.getElementById('msg-sniper').innerText = data.mensagem;
                 
                 if (data.sugestoes) {

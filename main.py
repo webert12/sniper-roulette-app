@@ -222,11 +222,11 @@ def avaliar_oportunidade(h):
         "melhor_estratégia": nome,
         "alvos_principais": bases,
         "sugestoes": sorted(cobertura),
-        "mensagem": (f"OBSERVACAO ESTATISTICA: {', '.join(map(str,bases))} | "
+        "mensagem": (f"SIMULACAO EXPERIMENTAL: {', '.join(map(str,bases))} | "
                      f"{raio} vizinho(s) | {len(cobertura)}/37 numeros cobertos | "
                      f"historico do gatilho {acertos}/{casos} | "
                      f"cobertura teorica {referencia*100:.1f}%. "
-                     "Nao e previsao nem garantia de acerto."),
+                     "Somente teste virtual; nao indica vantagem nem recomenda aposta."),
         "confluencias": score,
     }
 
@@ -234,24 +234,30 @@ def painel():
     h = historico_rodadas.copy()
     ranking = [avaliar_estratégia(nome, matriz, h) for nome, matriz in ESTRATEGIAS.items()]
     return {"tipo":"NOVA_RODADA", "ultimo_numero":h[0] if h else None,
-            "historico":h, "alerta":bool(ultimo_alerta), "ranking":ranking,
+            "historico":h[:100], "alerta":bool(ultimo_alerta), "ranking":ranking,
             "melhor_estratégia":(ultimo_alerta or {}).get("melhor_estratégia"),
             "mensagem":(ultimo_alerta or {}).get("mensagem"),
             "sugestoes":(ultimo_alerta or {}).get("sugestoes", []),
             "alvos_principais":(ultimo_alerta or {}).get("alvos_principais", []),
-            "modo":"OPORTUNIDADE ESTATISTICA" if ultimo_alerta else "ANALISANDO",
-            "placar":{"greens":0,"reds":0},
+            "modo":"SIMULACAO ATIVA" if ultimo_alerta else "ANALISANDO",
+            "placar":placar_geral.copy(),
             "backtest_agregado":{"greens":sum(r["wins"] for r in ranking),"reds":sum(r["losses"] for r in ranking)},
-            "estatisticas":estatisticas(h),"auditoria_v28": {"versao_motor":"V29","amostra":len(h)}}
+            "estatisticas":estatisticas(h),"auditoria_v28": {"versao_motor":"V30","amostra":len(h)}}
 
 def processar_numero(numero: int, emitir_alerta: bool = True) -> dict:
     global ultimo_alerta, rodadas_desde_alerta
+    if ultimo_alerta:
+        hit = numero in ultimo_alerta["sugestoes"]
+        placar_geral["greens" if hit else "reds"] += 1
     historico_rodadas.insert(0, numero)
     del historico_rodadas[100:]
     rodadas_desde_alerta += 1
     ultimo_alerta = None
-    # Nenhuma recomendacao de aposta a partir de uma amostra de 100 giros.
-    # A auditoria V28 permanece disponivel para comparacao retrospectiva.
+    if emitir_alerta and rodadas_desde_alerta >= 3:
+        ultimo_alerta = avaliar_oportunidade(historico_rodadas)
+        if ultimo_alerta:
+            rodadas_desde_alerta = 0
+    # Alertas prospectivos exclusivamente simulados, sem ordens ou promessa de vantagem.
     return painel()
 
 
@@ -309,7 +315,7 @@ async def saude_v28():
 
 @app.get("/saude-v29")
 async def saude_v29():
-    return {"motor":"V29","historico":len(historico_rodadas),"modo":"auditoria_sem_previsao"}
+    return {"motor":"V30","historico":len(historico_rodadas),"modo":"simulacao_prospectiva"}
 
 @app.post("/simular")
 async def simular(payload: dict = Body(...)):
